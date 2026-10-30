@@ -1,0 +1,389 @@
+{
+  "name": "Taja Multilingual Support",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "taja-support-chat",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "id": "1c5dd9d6-cbdf-49f9-b971-9186f153d794",
+      "name": "Web Chat Inbound",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -976,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const root = $json ?? {};\nlet body = root.body ?? root;\n\n// The browser sends text/plain containing JSON so local browser -> local n8n\n// works without a CORS preflight request.\nif (typeof body === 'string') {\n  try {\n    body = JSON.parse(body);\n  } catch (error) {\n    body = { message: body };\n  }\n}\n\nconst gupshup = body.payload ?? {};\nconst nestedPayload = gupshup.payload ?? {};\nconst pending = body.pending_escalation ?? {};\n\nlet customerInput =\n  body.message?.text ??\n  nestedPayload.text ??\n  body.text ??\n  (typeof body.message === 'string' ? body.message : null) ??\n  body.query ??\n  '';\n\ncustomerInput = String(customerInput || '').trim();\nif (!customerInput) {\n  throw new Error('No support message found in the incoming payload.');\n}\n\nconst contactEmail = String(body.contact_email ?? '').trim();\nconst isEscalationFollowup = Boolean(contactEmail && pending.original_message);\n\n// On the email-follow-up turn, re-submit the original support issue to the\n// Python decision engine. The visible customer input remains available as\n// customer_input for the escalation record.\nconst messageForApi = isEscalationFollowup\n  ? String(pending.original_message).trim()\n  : customerInput;\n\nlet contact =\n  body.sender?.phone ??\n  gupshup.sender?.phone ??\n  gupshup.source ??\n  body.from ??\n  body.phone ??\n  body.contact ??\n  '';\n\nlet senderName =\n  body.sender?.name ??\n  gupshup.sender?.name ??\n  body.name ??\n  'Website Chat Visitor';\n\nlet sessionId =\n  body.session_id ??\n  body.sessionId ??\n  (contact ? `web:${contact}` : `n8n:${Date.now()}`);\n\nreturn [{\n  json: {\n    session_id: String(sessionId),\n    message: messageForApi,\n    customer_input: customerInput,\n    contact: String(contact || ''),\n    contact_email: contactEmail,\n    sender_name: String(senderName || 'Website Chat Visitor'),\n    channel: body.channel || body.source || gupshup.source || 'web-chat',\n    received_at: new Date().toISOString(),\n    escalation_followup: isEscalationFollowup,\n    pending_case_reference: pending.case_reference ?? null,\n    pending_intent: pending.intent ?? null,\n    pending_priority: pending.escalation_priority ?? null,\n    pending_language: pending.language ?? null,\n    pending_original_message: pending.original_message ?? null\n  }\n}];"
+      },
+      "id": "dcbad5aa-38d7-4a47-833f-1fcfb606178b",
+      "name": "Normalise Incoming Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -736,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8000/api/v1/chat",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ session_id: $json.session_id, message: $json.message, channel: $json.channel }) }}",
+        "options": {}
+      },
+      "id": "44e8c1ba-c607-44e3-9449-02085988d1eb",
+      "name": "Call Taja Python API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -496,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "db9d2e74-ed7e-4361-ad06-406e58c5f501",
+              "leftValue": "={{ $json.requires_human }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "fe92c498-9c6d-4dee-baec-09c061e8236c",
+      "name": "Human Review Required?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -256,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const api = $json;\nconst inbound = $('Normalise Incoming Message').item.json;\nconst safeMessage =\n  inbound.pending_original_message ??\n  api.redacted_input ??\n  inbound.message ??\n  '';\n\nreturn [{\n  json: {\n    event: 'human_review_required',\n    case_reference: inbound.pending_case_reference ?? api.case_reference ?? null,\n    priority: inbound.pending_priority ?? api.escalation_priority ?? 'normal',\n    intent: inbound.pending_intent ?? api.intent ?? 'unsupported',\n    language: inbound.pending_language ?? api.language ?? null,\n    confidence: api.confidence ?? null,\n    requires_human: true,\n    customer_message: safeMessage,\n    input_was_redacted: api.redacted_input != null,\n    matched_faq_id: api.matched_faq_id ?? null,\n    answer_mode: api.answer_mode ?? null,\n    sources: api.sources ?? [],\n    session_id: api.session_id ?? inbound.session_id,\n    contact_email: inbound.contact_email,\n    sender_name: inbound.sender_name || 'Website Chat Visitor',\n    channel: inbound.channel,\n    received_at: inbound.received_at\n  }\n}];"
+      },
+      "id": "ad87b1e4-ae46-4a0e-b4c0-40434ffe555a",
+      "name": "Prepare Human Review Case",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst data = $json;\n\n// Safely format values for an HTML email\nconst safe = (value) => String(value ?? '').replace(\n  /[&<>\"']/g,\n  char => ({\n    '&': '&amp;',\n    '<': '&lt;',\n    '>': '&gt;',\n    '\"': '&quot;',\n    \"'\": '&#39;'\n  })[char]\n);\n\nconst show = (value, fallback = 'Not provided') =>\n  safe(\n    value == null || String(value).trim() === ''\n      ? fallback\n      : value\n  );\n\nconst ref = String(\n  data.case_reference || 'Reference pending'\n);\n\nconst priority = String(\n  data.priority || 'normal'\n).toUpperCase();\n\nconst confidence =\n  data.confidence == null ||\n  !Number.isFinite(Number(data.confidence))\n    ? 'Not recorded'\n    : `${Math.round(Number(data.confidence) * 100)}%`;\n\nconst channel = ['web-chat', 'web-interface'].includes(data.channel)\n  ? 'Taja website support chat'\n  : (data.channel || 'Support chat');\n\nconst message = show(\n  data.customer_message,\n  'No message recorded'\n).replace(/\\r?\\n/g, '<br>');\n\nconst received = data.received_at\n  ? show(data.received_at)\n  : 'Not recorded';\n\n// Reusable table row for case information\nconst row = (label, value) => `\n<tr>\n  <td style=\"padding:11px 14px;color:#617282;font-size:12px;border-bottom:1px solid #e9eff0;vertical-align:top;width:36%;\">\n    ${label}\n  </td>\n  <td style=\"padding:11px 14px;color:#173249;font-size:13px;font-weight:600;border-bottom:1px solid #e9eff0;vertical-align:top;word-break:break-word;\">\n    ${value}\n  </td>\n</tr>`;\n\n// Taja branded HTML email\nconst email_html = `<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n</head>\n\n<body style=\"margin:0;padding:0;background:#f2f7f6;font-family:Arial,Helvetica,sans-serif;color:#173249;\">\n\n<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"background:#f2f7f6;\">\n<tr>\n<td align=\"center\" style=\"padding:28px 12px;\">\n\n<table role=\"presentation\" width=\"600\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:100%;max-width:600px;background:#ffffff;border:1px solid #dce8e6;border-radius:14px;\">\n\n  <!-- TAJA BRAND HEADER -->\n  <tr>\n    <td style=\"background:#d9fce7;padding:20px 28px;\">\n      <table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\">\n        <tr>\n          <td style=\"vertical-align:middle;width:80px;\">\n            <img\n              src=\"https://res.cloudinary.com/duxajkrou/image/upload/v1793239347/itaja_innovations_logo.jpg\"\n              alt=\"Taja\"\n              width=\"64\"\n              height=\"64\"\n              style=\"display:block;width:64px;height:64px;border-radius:9px;border:0;\"\n            >\n          </td>\n          <td style=\"vertical-align:middle;color:#173249;font-size:18px;font-weight:700;\">\n            Taja Support\n            <br>\n            <span style=\"font-size:11px;font-weight:400;letter-spacing:1px;color:#217763;\">\n              INTERNAL CASE NOTIFICATION\n            </span>\n          </td>\n        </tr>\n      </table>\n    </td>\n  </tr>\n\n  <!-- EMAIL TITLE -->\n  <tr>\n    <td style=\"padding:30px 28px 12px;\">\n      <p style=\"margin:0 0 9px;color:#07836b;font-size:11px;letter-spacing:1.4px;font-weight:700;\">\n        NEW SUPPORT CASE\n      </p>\n\n      <h1 style=\"margin:0 0 12px;font-size:25px;line-height:1.25;color:#173249;\">\n        Human review required\n      </h1>\n\n      <p style=\"margin:0;color:#556a77;font-size:14px;line-height:1.65;\">\n        A customer enquiry has been referred for review by Taja's support team.\n        The original message and routing details are provided below.\n      </p>\n    </td>\n  </tr>\n\n  <!-- CASE REFERENCE -->\n  <tr>\n    <td style=\"padding:18px 28px 22px;\">\n      <table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:#effaf5;border:1px solid #c8e8dc;border-radius:9px;\">\n        <tr>\n          <td style=\"padding:17px;\">\n            <div style=\"font-size:11px;color:#07836b;letter-spacing:1.2px;font-weight:700;\">\n              CASE REFERENCE\n            </div>\n\n            <div style=\"margin-top:6px;color:#173249;font-size:19px;font-weight:700;word-break:break-word;\">\n              ${show(ref)}\n            </div>\n          </td>\n        </tr>\n      </table>\n    </td>\n  </tr>\n\n  <!-- CUSTOMER INFORMATION -->\n  <tr>\n    <td style=\"padding:0 28px 24px;\">\n      <h2 style=\"font-size:15px;color:#173249;margin:0 0 12px;\">\n        Customer &amp; case information\n      </h2>\n\n      <table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"border:1px solid #e9eff0;border-collapse:collapse;\">\n        ${row('Customer email', show(data.contact_email))}\n        ${row('Source', show(channel))}\n        ${row('Recorded priority', show(priority))}\n        ${row('Received', received)}\n      </table>\n    </td>\n  </tr>\n\n  <!-- ORIGINAL CUSTOMER MESSAGE -->\n  <tr>\n    <td style=\"padding:0 28px 24px;\">\n      <h2 style=\"font-size:15px;color:#173249;margin:0 0 12px;\">\n        Customer message\n      </h2>\n\n      <table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:#f3f9f7;border-left:4px solid #07836b;\">\n        <tr>\n          <td style=\"padding:18px;color:#173249;font-size:14px;line-height:1.7;word-break:break-word;\">\n            ${message}\n          </td>\n        </tr>\n      </table>\n\n      ${data.input_was_redacted\n        ? '<p style=\"font-size:12px;color:#617282;\">Sensitive content has been redacted from the message.</p>'\n        : ''}\n    </td>\n  </tr>\n\n  <!-- ACTION REQUIRED -->\n  <tr>\n    <td style=\"padding:0 28px 28px;\">\n      <table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:#173249;border-radius:9px;\">\n        <tr>\n          <td style=\"padding:18px 20px;\">\n            <p style=\"color:#9de5ca;letter-spacing:1px;font-size:11px;font-weight:700;margin:0 0 8px;\">\n              ACTION REQUIRED\n            </p>\n\n            <p style=\"color:#ffffff;font-size:13px;line-height:1.65;margin:0;\">\n              Review the case promptly and contact the customer through an approved channel.\n              If an unauthorised transaction is reported, follow the organisation's\n              security-incident procedure.\n              Never request passwords, PINs, OTPs or full card details by email.\n            </p>\n          </td>\n        </tr>\n      </table>\n    </td>\n  </tr>\n\n  <!-- INTERNAL METADATA -->\n  <tr>\n    <td style=\"background:#f8fbfa;border-top:1px solid #e9eff0;padding:18px 28px 24px;color:#617282;font-size:11px;line-height:1.7;\">\n      <strong>Internal classification:</strong>\n      ${show(data.intent)}\n      &nbsp;|&nbsp;\n      Confidence: ${safe(confidence)}\n      &nbsp;|&nbsp;\n      Language: ${show(data.language)}\n\n      <br>\n\n      <strong>Session:</strong>\n      ${show(data.session_id)}\n\n      <br>\n\n      Automatically generated by the Taja support workflow.\n      Please verify classification against the customer's message\n      before assigning priority.\n    </td>\n  </tr>\n\n</table>\n</td>\n</tr>\n</table>\n</body>\n</html>`;\n\n// Output for the existing Gmail node\nreturn [{\n  json: {\n    ...data,\n\n    // Approved Taja recipient\n    email_to: 'REPLACE_WITH_APPROVED_SUPPORT_EMAIL',\n\n    // Clean email subject\n    email_subject:\n      `[Taja Support] Human review required | ${ref}`,\n\n    // Fully styled email\n    email_html\n  }\n}];\n"
+      },
+      "id": "606b808d-ee6a-46ac-91e9-7d6620a93b66",
+      "name": "Build Escalation Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.email_to }}",
+        "subject": "={{ $json.email_subject }}",
+        "message": "={{ $json.email_html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "2a0fa736-fc2a-42eb-8238-054dc6307640",
+      "name": "Send Taja Escalation Gmail",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        736,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const caseData = $('Build Escalation Email').item.json;\nconst delivery = $json ?? {};\nconst email = caseData.contact_email || 'the email address you provided';\nconst reference = caseData.case_reference ?? 'your case reference';\n\nreturn [{\n  json: {\n    session_id: caseData.session_id ?? null,\n    language: caseData.language ?? null,\n    reply: `Thank you. Your case has been escalated to Taja's support team for human review. A member of the team will contact you at ${email} within 48 hours. Please do not share your password, PIN, OTP, seed phrase, private key or full card details. Case reference: ${reference}.`,\n    intent: caseData.intent ?? null,\n    matched_faq_id: caseData.matched_faq_id ?? null,\n    confidence: caseData.confidence ?? null,\n    requires_human: true,\n    human_review_needed: true,\n    awaiting_contact_email: false,\n    escalation_sent: true,\n    contact_email: caseData.contact_email ?? null,\n    escalation_priority: caseData.priority ?? 'normal',\n    case_reference: caseData.case_reference ?? null,\n    sources: caseData.sources ?? [],\n    answer_mode: caseData.answer_mode ?? null,\n    generation_fallback: false,\n    escalation_delivery: {\n      channel: 'gmail',\n      to: caseData.email_to,\n      message_id: delivery.id ?? delivery.messageId ?? null,\n      thread_id: delivery.threadId ?? null\n    }\n  }\n}];"
+      },
+      "id": "89c89661-b949-4041-b773-c4b45691ca3a",
+      "name": "Build Escalation Browser Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        992,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "0b460a3d-e787-4d81-a66a-6939e80c29a1",
+      "name": "Respond - Escalation",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1232,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const api = $json;\nreturn [{\n  json: {\n    session_id: api.session_id ?? null,\n    language: api.language ?? null,\n    reply: api.reply ?? '',\n    intent: api.intent ?? null,\n    matched_faq_id: api.matched_faq_id ?? null,\n    confidence: api.confidence ?? null,\n    requires_human: false,\n    human_review_needed: false,\n    awaiting_contact_email: false,\n    escalation_sent: false,\n    escalation_priority: api.escalation_priority ?? 'none',\n    case_reference: api.case_reference ?? null,\n    sources: api.sources ?? [],\n    answer_mode: api.answer_mode ?? null,\n    generation_fallback: api.generation_fallback ?? false\n  }\n}];"
+      },
+      "id": "e0dc00bd-1a3b-482a-8b89-de8de5a636aa",
+      "name": "Build Standard Browser Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "5b3dedec-9c7a-40ef-9249-b1255eeaf997",
+      "name": "Respond - Standard Answer",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        272,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "71bee957-52fe-46f0-8117-51fd963cabd3",
+              "leftValue": "={{ String($('Normalise Incoming Message').item.json.contact_email || '').trim() }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "d3898ad8-9e06-4f69-89a2-9bc9b2ef73ac",
+      "name": "Contact Email Provided?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const api = $json;\nconst inbound = $('Normalise Incoming Message').item.json;\nconst safeMessage = api.redacted_input ?? inbound.message ?? '';\nconst caseReference = api.case_reference ?? null;\n\nreturn [{\n  json: {\n    session_id: api.session_id ?? inbound.session_id,\n    language: api.language ?? null,\n    reply: \"I'm sorry this happened. This needs human review. Before I escalate it to Taja's support team, please enter the email address you would like the team to contact you on.\",\n    intent: api.intent ?? 'unsupported',\n    matched_faq_id: api.matched_faq_id ?? null,\n    confidence: api.confidence ?? null,\n    requires_human: false,\n    human_review_needed: true,\n    awaiting_contact_email: true,\n    escalation_priority: api.escalation_priority ?? 'normal',\n    case_reference: caseReference,\n    sources: api.sources ?? [],\n    answer_mode: api.answer_mode ?? null,\n    generation_fallback: api.generation_fallback ?? false,\n    pending_escalation: {\n      case_reference: caseReference,\n      intent: api.intent ?? 'unsupported',\n      escalation_priority: api.escalation_priority ?? 'normal',\n      language: api.language ?? null,\n      original_message: safeMessage\n    }\n  }\n}];"
+      },
+      "id": "161abf6e-2601-4ba9-824b-b2480b98089f",
+      "name": "Ask For Contact Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        240
+      ]
+    }
+  ],
+  "connections": {
+    "Web Chat Inbound": {
+      "main": [
+        [
+          {
+            "node": "Normalise Incoming Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise Incoming Message": {
+      "main": [
+        [
+          {
+            "node": "Call Taja Python API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Taja Python API": {
+      "main": [
+        [
+          {
+            "node": "Human Review Required?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Human Review Required?": {
+      "main": [
+        [
+          {
+            "node": "Contact Email Provided?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Standard Browser Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Human Review Case": {
+      "main": [
+        [
+          {
+            "node": "Build Escalation Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Escalation Email": {
+      "main": [
+        [
+          {
+            "node": "Send Taja Escalation Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Taja Escalation Gmail": {
+      "main": [
+        [
+          {
+            "node": "Build Escalation Browser Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Escalation Browser Response": {
+      "main": [
+        [
+          {
+            "node": "Respond - Escalation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Standard Browser Response": {
+      "main": [
+        [
+          {
+            "node": "Respond - Standard Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contact Email Provided?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Human Review Case",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask For Contact Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask For Contact Email": {
+      "main": [
+        [
+          {
+            "node": "Respond - Standard Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "active": false,
+  "pinData": {}
+}

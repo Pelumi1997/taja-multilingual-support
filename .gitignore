@@ -1,0 +1,54 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+.venv/
+venv/
+env/
+.env
+*.log
+.DS_Store
+.idea/
+.vscode/
+dist/
+build/
+*.egg-info/
+.redis/
+dump.rdb
+private_evidence/
+
+# Local backups created during integration/testing
+*.backup
+*.bak-*
+*.pre-n8n
+*.before-email-capture
+
+# Local configuration
+.env
+.env.*
+!.env.example
+.env.example
+
+# Local backups
+*.bak
+*.bak-*
+*.backup
+
+# Notebooks and temporary files
+*.ipynb
+.DS_Store
+__pycache__/
+.pytest_cache/
+*.pyc
+*.log
+*.db
+*.sqlite
+.venv/
+venv/
+
+.github/dependabot.yml
